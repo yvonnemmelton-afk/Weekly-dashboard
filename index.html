@@ -1129,6 +1129,32 @@ const STATUS_OPTIONS = [
   { value: "on_hold", label: "On Hold", color: C.accent },
   { value: "blocked", label: "Blocked", color: C.overdue }
 ];
+const EFFORT_LEVELS = [
+  { key: "light", label: "Light", points: 1 },
+  { key: "medium", label: "Medium", points: 2 },
+  { key: "heavy", label: "Heavy", points: 4 }
+];
+function effortPoints(step) {
+  const lv = EFFORT_LEVELS.find(l => l.key === step.effort);
+  return lv ? lv.points : 2;
+}
+// points earned toward the score: full when done, half while in progress
+function stepCredit(step) {
+  const pts = effortPoints(step);
+  if (step.done) return pts;
+  return effectiveStatus(step) === "in_progress" ? pts / 2 : 0;
+}
+function EffortSelect({ value, onChange, compact }) {
+  return React.createElement("select", {
+    value: value || "medium",
+    onChange: e => onChange(e.target.value),
+    "aria-label": "Effort",
+    "data-testid": "effort-select",
+    title: "Effort: how much this task counts toward your score",
+    className: "rounded-lg outline-none " + (compact ? "px-1.5 py-1 text-xs" : "px-2 py-1.5 text-xs"),
+    style: { background: C.surfaceMuted, color: C.ink, border: `1px solid ${C.border}` }
+  }, EFFORT_LEVELS.map(l => React.createElement("option", { key: l.key, value: l.key }, `${l.label} · ${l.points}`)));
+}
 function effectiveStatus(step) {
   if (step.status === "on_track") return "in_progress";
   return step.status || (step.inProgress ? "in_progress" : "not_started");
@@ -1168,8 +1194,7 @@ function computeWeekScore(days, allSteps, habits, habitLog, restDays, weeklyHabi
       return;
     }
     const dayTasks = allSteps.filter(s => s.due === dateStr && !(!s.done && (effectiveStatus(s) === "on_hold" || effectiveStatus(s) === "blocked")));
-    totalPossible += dayTasks.length;
-    totalDone += dayTasks.filter(s => s.done).length;
+    dayTasks.forEach(s => { totalPossible += effortPoints(s); totalDone += stepCredit(s); });
     const scheduledHabits = habits.filter(h => isHabitScheduled(h, d));
     totalPossible += scheduledHabits.length;
     totalDone += scheduledHabits.filter(h => habitLog[`${h.id}|${dateStr}`]).length;
@@ -1767,7 +1792,7 @@ function App() {
       status: g.status === "done" ? "active" : "done"
     } : g));
   }
-  function addStep(goalId, title, due) {
+  function addStep(goalId, title, due, effort) {
     if (!title.trim()) return;
     setGoals(gs => gs.map(g => g.id === goalId ? {
       ...g,
@@ -1779,6 +1804,7 @@ function App() {
         today: false,
         inProgress: false,
         status: "not_started",
+        effort: effort || "medium",
         notes: ""
       }]
     } : g));
@@ -2432,7 +2458,7 @@ li{margin-bottom:6px;font-size:13px;}
     goals: goals,
     onClose: () => setDayForm(null),
     onSave: () => {
-      if (dayForm.goalId && dayForm.title.trim()) addStep(dayForm.goalId, dayForm.title, dayForm.due);
+      if (dayForm.goalId && dayForm.title.trim()) addStep(dayForm.goalId, dayForm.title, dayForm.due, dayForm.effort);
       setDayForm(null);
     }
   }), domainForm && /*#__PURE__*/React.createElement(DomainFormModal, {
@@ -3133,7 +3159,7 @@ function ScorePanelBody({ scoreInfo, todayInfo, isRestToday, onToggleRest, refle
       e("div", { className: "flex-1" }, e(ProgressBar, { value: score, color: C.accent }))
     ),
     e("p", { className: "text-sm mt-2", style: { color: C.ink } }, todayInfo.total === 0 ? "Nothing scheduled today." : `Today: ${todayInfo.done} of ${todayInfo.total} done`),
-    e("p", { className: "text-xs mt-1", style: { color: C.inkMuted } }, "Tasks, daily habits and weekly habits done vs. scheduled so far this week. Rest days don't count against you."),
+    e("p", { className: "text-xs mt-1", style: { color: C.inkMuted } }, "Tasks (weighted by effort; In Progress counts half), daily habits and weekly habits done vs. scheduled so far this week. Rest days don't count against you."),
     e("button", {
       onClick: onToggleRest,
       "aria-pressed": isRestToday,
@@ -6693,7 +6719,7 @@ function DomainView({
   useEffect(() => setNoteDraft(note || ""), [domain.key, note]);
   const filtered = goals.filter(g => filter === "all" ? true : filter === "active" ? !isGoalDone(g) : isGoalDone(g));
   const doneCount = goals.filter(g => isGoalDone(g)).length;
-  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", { style: { paddingRight: 56 } }, /*#__PURE__*/React.createElement("div", {
     className: "flex items-center gap-2 mb-1"
   }, /*#__PURE__*/React.createElement(IconBox, {
     name: domain.iconName,
@@ -6827,7 +6853,7 @@ function DomainView({
     onEdit: () => onEditGoal(g),
     onRemove: () => onRemoveGoal(g.id),
     onToggleStatus: () => onToggleGoalStatus(g.id),
-    onAddStep: (title, due) => onAddStep(g.id, title, due),
+    onAddStep: (title, due, effort) => onAddStep(g.id, title, due, effort),
     onToggleStepDone: sid => onToggleStepDone(g.id, sid),
     onToggleStepToday: sid => onToggleStepToday(g.id, sid),
     onToggleStepInProgress: sid => onToggleStepInProgress(g.id, sid),
@@ -6858,6 +6884,7 @@ function GoalCard({
   const [hideCompleted, setHideCompleted] = useState(false);
   const [stepTitle, setStepTitle] = useState("");
   const [stepDue, setStepDue] = useState("");
+  const [stepEffort, setStepEffort] = useState("medium");
   const progress = goalProgress(goal);
   const done = isGoalDone(goal);
   const target = dueLabel(goal.targetDate);
@@ -6870,9 +6897,10 @@ function GoalCard({
   const doneTaskCount = goal.steps.filter(s => s.done).length;
   function submitStep() {
     if (!stepTitle.trim()) return;
-    onAddStep(stepTitle, stepDue);
+    onAddStep(stepTitle, stepDue, stepEffort);
     setStepTitle("");
     setStepDue("");
+    setStepEffort("medium");
   }
   return /*#__PURE__*/React.createElement("div", {
     className: "rounded-2xl overflow-hidden",
@@ -7039,7 +7067,7 @@ function GoalCard({
       color: C.ink,
       border: `1px solid ${C.border}`
     }
-  }), /*#__PURE__*/React.createElement("button", {
+  }), /*#__PURE__*/React.createElement(EffortSelect, { value: stepEffort, onChange: setStepEffort }), /*#__PURE__*/React.createElement("button", {
     onClick: submitStep,
     className: "px-3 rounded-lg",
     style: {
@@ -7068,22 +7096,25 @@ function StepRow({
   const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(step.title);
   const [dueDraft, setDueDraft] = useState(step.due || "");
+  const [effortDraft, setEffortDraft] = useState(step.effort || "medium");
   const [notesDraft, setNotesDraft] = useState(step.notes || "");
   const [notesFocused, setNotesFocused] = useState(false);
   useEffect(() => {
     setTitleDraft(step.title);
     setDueDraft(step.due || "");
+    setEffortDraft(step.effort || "medium");
     setNotesDraft(step.notes || "");
-  }, [step.title, step.due, step.notes]);
+  }, [step.title, step.due, step.notes, step.effort]);
 
   function saveEdit() {
     if (!titleDraft.trim()) return;
-    onEditStep({ title: titleDraft.trim(), due: dueDraft, notes: notesDraft });
+    onEditStep({ title: titleDraft.trim(), due: dueDraft, effort: effortDraft, notes: notesDraft });
     setEditing(false);
   }
   function cancelEdit() {
     setTitleDraft(step.title);
     setDueDraft(step.due || "");
+    setEffortDraft(step.effort || "medium");
     setNotesDraft(step.notes || "");
     setEditing(false);
   }
@@ -7119,6 +7150,7 @@ function StepRow({
           className: "px-2 py-1 rounded-lg text-xs outline-none",
           style: { background: C.surfaceMuted, color: C.ink, border: `1px solid ${C.border}` }
         }),
+        /*#__PURE__*/React.createElement(EffortSelect, { value: effortDraft, onChange: setEffortDraft, compact: true }),
         /*#__PURE__*/React.createElement("button", {
           onClick: saveEdit,
           className: "px-2 py-1 rounded-lg text-xs",
@@ -7182,7 +7214,11 @@ function StepRow({
       textDecoration: step.done ? "line-through" : "none"
     },
     className: "text-sm"
-  }, step.title)), step.notes && step.notes.trim() && /*#__PURE__*/React.createElement("p", {
+  }, step.title), step.effort && step.effort !== "medium" && /*#__PURE__*/React.createElement("span", {
+    "data-testid": "effort-badge",
+    style: { color: step.effort === "heavy" ? C.accentDeep : C.inkMuted, border: `1px solid ${step.effort === "heavy" ? C.accentDeep : C.border}`, fontFamily: "'IBM Plex Mono', monospace", fontSize: 9, letterSpacing: "0.06em" },
+    className: "px-1.5 rounded-full uppercase"
+  }, step.effort === "heavy" ? "Heavy" : "Light")), step.notes && step.notes.trim() && /*#__PURE__*/React.createElement("p", {
     style: { color: C.inkMuted },
     className: "text-xs mt-0.5"
   }, step.notes), showContext && /*#__PURE__*/React.createElement("div", {
@@ -7639,7 +7675,7 @@ function DayStepModal({
       color: C.ink,
       border: `1px solid ${C.border}`
     }
-  }), /*#__PURE__*/React.createElement("p", {
+  }), /*#__PURE__*/React.createElement("div", { className: "flex items-center gap-2" }, /*#__PURE__*/React.createElement("label", { style: { color: C.inkMuted }, className: "text-xs" }, "Effort"), /*#__PURE__*/React.createElement(EffortSelect, { value: form.effort, onChange: v => setForm({ ...form, effort: v }) })), /*#__PURE__*/React.createElement("p", {
     style: {
       color: C.inkMuted
     },
